@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react'
+import { useState, useEffect } from 'react'
 import { useParams, useNavigate, Link } from 'react-router-dom'
 import {
   FiArrowLeft,
@@ -25,15 +25,41 @@ import {
   CartesianGrid,
   Tooltip,
 } from 'recharts'
-import { getMotorById } from '../data/motors.js'
+import { api } from '../services/api.js'
+import ApiNotice from '../components/common/ApiNotice.jsx'
+import { mapMotor } from '../utils/apiMappers.js'
 
 export default function MotorDetails() {
   const { motorId } = useParams()
   const navigate = useNavigate()
 
-  // Fetch motor details from central data service
-  const motor = useMemo(() => getMotorById(motorId), [motorId])
+  const [motor, setMotor] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState(null)
+  const [retryCount, setRetryCount] = useState(0)
   const [activeMetric, setActiveMetric] = useState('temperature') // 'temperature', 'vibration', 'rpm'
+
+  useEffect(() => {
+    let cancelled = false
+    setLoading(true)
+    setError(null)
+    api.motors.get(motorId)
+      .then((response) => { if (!cancelled) setMotor(mapMotor(response.data)) })
+      .catch((requestError) => { if (!cancelled) setError(requestError) })
+      .finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true }
+  }, [motorId, retryCount])
+
+  if (loading || error) {
+    return (
+      <div className="space-y-4 animate-fade-up">
+        <button onClick={() => navigate('/motors')} className="inline-flex items-center gap-2 rounded-xl border border-border bg-surface px-3.5 py-2 text-xs font-semibold text-ink-primary hover:bg-surface-light">
+          <FiArrowLeft size={16} /> Back to Motors
+        </button>
+        <ApiNotice loading={loading} error={error} onRetry={() => setRetryCount((count) => count + 1)} />
+      </div>
+    )
+  }
 
   if (!motor) {
     return (
@@ -41,7 +67,7 @@ export default function MotorDetails() {
         <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-status-critical/10 text-status-critical">
           <FiAlertCircle size={32} />
         </div>
-        <h2 className="mt-4 font-display text-xl font-bold text-ink-primary">Motor Not Found</h2>
+            <h2 className="mt-4 font-display text-xl font-bold text-ink-primary">Motor Not Found</h2>
         <p className="mt-1 text-xs text-ink-secondary max-w-sm">
           No industrial motor matching ID "<span className="font-mono text-accent-cyan">{motorId}</span>" was found in the fleet registry.
         </p>
@@ -218,15 +244,15 @@ export default function MotorDetails() {
         </div>
       </div>
 
-      {/* SENSOR TREND SECTION (CHARTS) */}
+      {/* LATEST SENSOR SNAPSHOT */}
       <div className="rounded-2xl border border-border bg-surface p-5 sm:p-6">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-border pb-4">
           <div>
             <h2 className="font-display text-base font-semibold text-ink-primary flex items-center gap-2">
               <FiTrendingUp className="text-accent-cyan" size={18} />
-              Telemetry Trend Stream
+              Latest Telemetry Snapshot
             </h2>
-            <p className="text-xs text-ink-secondary">High-frequency sensor trend history (10:00 to 11:00)</p>
+            <p className="text-xs text-ink-secondary">The backend currently stores the latest reading, not historical samples.</p>
           </div>
 
           {/* Metric Selector Tabs */}
@@ -278,6 +304,7 @@ export default function MotorDetails() {
                 dataKey={currentMetric.key}
                 stroke={currentMetric.color}
                 strokeWidth={2.5}
+                dot={{ r: 4, fill: currentMetric.color }}
                 fillOpacity={1}
                 fill="url(#metricGradient)"
               />
@@ -286,22 +313,21 @@ export default function MotorDetails() {
         </div>
       </div>
 
-      {/* AI HEALTH ASSESSMENT SECTION */}
+      {/* STORED HEALTH SUMMARY */}
       <div className="rounded-2xl border border-border bg-surface p-5 sm:p-6">
         <div className="flex items-center gap-2.5 border-b border-border pb-4">
           <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-cyan/10 text-accent-cyan">
             <FiShield size={18} />
           </div>
           <div>
-            <h2 className="font-display text-base font-semibold text-ink-primary">AI Health Assessment</h2>
-            <p className="text-xs text-ink-secondary">Neural network anomaly analysis & Remaining Useful Life prognosis</p>
+            <h2 className="font-display text-base font-semibold text-ink-primary">Stored Health Summary</h2>
+            <p className="text-xs text-ink-secondary">Values come from the saved motor record; no trained model assessment is attached.</p>
           </div>
         </div>
 
         <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {/* Health Score */}
           <div className="rounded-xl border border-border/80 bg-base/50 p-4">
-            <p className="text-xs text-ink-muted">Assessed Health Score</p>
+            <p className="text-xs text-ink-muted">Recorded Health Score</p>
             <p
               className={`mt-1 font-mono text-2xl font-bold ${
                 motor.healthScore >= 85
@@ -311,20 +337,18 @@ export default function MotorDetails() {
                   : 'text-status-critical'
               }`}
             >
-              {motor.aiAssessment.healthScore}%
+              {motor.healthScore}%
             </p>
           </div>
 
-          {/* Risk Level */}
           <div className="rounded-xl border border-border/80 bg-base/50 p-4">
-            <p className="text-xs text-ink-muted">Risk Level</p>
-            <p className="mt-1 font-semibold text-ink-primary">{motor.aiAssessment.riskLevel}</p>
+            <p className="text-xs text-ink-muted">Recorded Status</p>
+            <p className="mt-1 font-semibold text-ink-primary">{motor.status}</p>
           </div>
 
-          {/* Primary Issue */}
           <div className="rounded-xl border border-border/80 bg-base/50 p-4 sm:col-span-2">
-            <p className="text-xs text-ink-muted">Primary Issue Detected</p>
-            <p className="mt-1 font-medium text-ink-primary">{motor.aiAssessment.primaryIssue}</p>
+            <p className="text-xs text-ink-muted">Assessment Availability</p>
+            <p className="mt-1 font-medium text-ink-primary">No trained ML model is connected to this backend.</p>
           </div>
         </div>
 
@@ -333,9 +357,9 @@ export default function MotorDetails() {
           <div className="flex items-start gap-3">
             <FiTool className="mt-0.5 text-accent-cyan shrink-0" size={18} />
             <div>
-              <p className="text-xs font-semibold text-accent-cyan uppercase tracking-wider">Recommended Action</p>
+              <p className="text-xs font-semibold text-accent-cyan uppercase tracking-wider">Recommendation</p>
               <p className="mt-0.5 text-xs text-ink-primary leading-relaxed">
-                {motor.aiAssessment.recommendedAction}
+                No model-generated action is available. Use the recorded telemetry and your site procedures for operational decisions.
               </p>
             </div>
           </div>

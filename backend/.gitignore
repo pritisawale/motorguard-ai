@@ -1,3 +1,16 @@
 node_modules
 .env
 npm-debug.log*
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Virtual environments
+.venv/
+venv/
+
+# Environment secrets
+.env
+.env.*
+!.env.example

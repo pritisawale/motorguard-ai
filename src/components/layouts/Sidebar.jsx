@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import { NavLink, Link } from 'react-router-dom'
 import {
   FiGrid,
@@ -14,6 +15,8 @@ import {
   FiChevronRight,
   FiShield,
 } from 'react-icons/fi'
+import { useApiCollection } from '../../hooks/useApiCollection.js'
+import { mapMotor } from '../../utils/apiMappers.js'
 
 const NAV_ITEMS = [
   { to: '/dashboard', label: 'Dashboard', icon: FiGrid },
@@ -33,6 +36,13 @@ export default function Sidebar({
   onLogout,
   user = { name: 'Operator', role: 'Maintenance Engineer', initials: 'OP' },
 }) {
+  const { items: motorRecords, loading, error } = useApiCollection('motors')
+  const motors = useMemo(() => motorRecords.map(mapMotor), [motorRecords])
+  const fleetHealth = useMemo(() => {
+    if (!motors.length) return null
+    return motors.reduce((total, motor) => total + motor.healthScore, 0) / motors.length
+  }, [motors])
+
   return (
     <>
       {/* Mobile Backdrop Overlay */}
@@ -131,12 +141,17 @@ export default function Sidebar({
             <div className="flex items-center justify-between text-xs">
               <span className="flex items-center gap-1.5 text-ink-secondary font-medium">
                 <FiShield size={13} className="text-accent-cyan" />
-                Fleet Health
+                Average Fleet Health
               </span>
-              <span className="font-mono font-bold text-status-healthy">98.4%</span>
+              <span className="font-mono font-bold text-status-healthy" title={error ? 'Motor records are unavailable' : undefined}>
+                {loading || error || fleetHealth === null ? '—' : `${fleetHealth.toFixed(1)}%`}
+              </span>
             </div>
             <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-surface-lighter">
-              <div className="h-full w-[98.4%] bg-gradient-to-r from-accent-cyan to-accent-blue rounded-full" />
+              <div
+                className="h-full bg-gradient-to-r from-accent-cyan to-accent-blue rounded-full"
+                style={{ width: `${loading || error ? 0 : fleetHealth || 0}%` }}
+              />
             </div>
           </div>
         )}

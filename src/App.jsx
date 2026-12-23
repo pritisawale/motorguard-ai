@@ -6,6 +6,7 @@ import Register from './pages/Register.jsx'
 import Dashboard from './pages/Dashboard.jsx'
 import MotorMonitoring from './pages/MotorMonitoring.jsx'
 import MotorDetails from './pages/MotorDetails.jsx'
+import Analytics from './pages/Analytics.jsx'
 import PredictiveAnalytics from './pages/PredictiveAnalytics.jsx'
 import PredictionDetails from './pages/PredictionDetails.jsx'
 import Maintenance from './pages/Maintenance.jsx'
@@ -26,7 +27,7 @@ export default function App() {
         <Route path="/motors/:motorId" element={<MotorDetails />} />
         <Route path="/predictions" element={<PredictiveAnalytics />} />
         <Route path="/predictions/:motorId" element={<PredictionDetails />} />
-        <Route path="/analytics" element={<PredictiveAnalytics />} />
+        <Route path="/analytics" element={<Analytics />} />
         <Route path="/maintenance" element={<Maintenance />} />
         <Route path="/alerts" element={<Alerts />} />
         <Route path="/reports" element={<Reports />} />

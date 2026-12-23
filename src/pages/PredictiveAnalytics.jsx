@@ -23,16 +23,109 @@ import {
   Tooltip,
   Cell,
 } from 'recharts'
-import { getPredictions, getPredictionSummary } from '../data/predictions.js'
+import { api } from '../services/api.js'
+import { useApiCollection } from '../hooks/useApiCollection.js'
+import ApiNotice from '../components/common/ApiNotice.jsx'
+import { mapPrediction } from '../utils/apiMappers.js'
+
+const RISK_COLORS = { Low: '#10B981', Medium: '#F59E0B', High: '#F97316', Critical: '#EF4444' }
+const AI4I_NUMERIC_FIELDS = [
+  ['airTemperatureK', 'Air temperature [K]'],
+  ['processTemperatureK', 'Process temperature [K]'],
+  ['rotationalSpeedRpm', 'Rotational speed [rpm]'],
+  ['torqueNm', 'Torque [Nm]'],
+  ['toolWearMin', 'Tool wear [min]'],
+]
+const EMPTY_AI4I_READINGS = {
+  type: '',
+  airTemperatureK: '',
+  processTemperatureK: '',
+  rotationalSpeedRpm: '',
+  torqueNm: '',
+  toolWearMin: '',
+}
 
 export default function PredictiveAnalytics() {
   const navigate = useNavigate()
-  const summary = getPredictionSummary()
-  const allPredictions = useMemo(() => getPredictions(), [])
+  const { items: records, loading, error, reload } = useApiCollection('predictions')
+  const { items: motors, loading: motorsLoading, error: motorsError, reload: reloadMotors } = useApiCollection('motors')
+  const allPredictions = useMemo(() => records.map(mapPrediction), [records])
+  const mlPredictions = useMemo(
+    () => allPredictions.filter((prediction) => prediction.source === 'uci-ai4i-2020-rf'),
+    [allPredictions],
+  )
+  const summary = useMemo(() => ({
+    analyzedCount: new Set(mlPredictions.map((prediction) => prediction.motorId)).size,
+    elevatedRiskCount: new Set(mlPredictions
+      .filter((prediction) => ['High', 'Critical'].includes(prediction.riskLevel))
+      .map((prediction) => prediction.motorId)).size,
+    predictionsGenerated: mlPredictions.length,
+    riskDistribution: Object.entries(RISK_COLORS).map(([name, color]) => ({
+      name,
+      color,
+      value: allPredictions.filter((prediction) => prediction.riskLevel === name).length,
+    })),
+  }), [allPredictions, mlPredictions])
 
   // Search & Filter state
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedRisk, setSelectedRisk] = useState('All')
+  const [selectedMotorId, setSelectedMotorId] = useState('')
+  const [inputReadings, setInputReadings] = useState(EMPTY_AI4I_READINGS)
+  const [predictionError, setPredictionError] = useState(null)
+  const [submitting, setSubmitting] = useState(false)
+  const [latestPrediction, setLatestPrediction] = useState(null)
+
+  const handlePredictionSubmit = async (event) => {
+    event.preventDefault()
+    setPredictionError(null)
+
+    if (!selectedMotorId) {
+      setPredictionError({ message: 'Select a registered motor before requesting an ML prediction.' })
+      return
+    }
+
+    const missingFields = [
+      ...(!inputReadings.type ? ['Type'] : []),
+      ...AI4I_NUMERIC_FIELDS
+        .filter(([field]) => inputReadings[field] === '')
+        .map(([, label]) => label),
+    ]
+    if (missingFields.length) {
+      setPredictionError({ message: `Enter all required AI4I inputs: ${missingFields.join(', ')}.` })
+      return
+    }
+
+    const normalizedReadings = { type: inputReadings.type }
+    for (const [field, label] of AI4I_NUMERIC_FIELDS) {
+      const value = Number(inputReadings[field])
+      if (!Number.isFinite(value) || value < 0) {
+        setPredictionError({ message: `${label} must be a finite, non-negative number.` })
+        return
+      }
+      normalizedReadings[field] = value
+    }
+    if (
+      normalizedReadings.airTemperatureK <= 0
+      || normalizedReadings.processTemperatureK <= normalizedReadings.airTemperatureK
+    ) {
+      setPredictionError({
+        message: 'Temperatures must be positive Kelvin values and process temperature must exceed air temperature.',
+      })
+      return
+    }
+
+    setSubmitting(true)
+    try {
+      const response = await api.predictions.predictWithModel(selectedMotorId, normalizedReadings)
+      setLatestPrediction(response.data)
+      await reload()
+    } catch (requestError) {
+      setPredictionError(requestError)
+    } finally {
+      setSubmitting(false)
+    }
+  }
 
   // Filtered predictions
   const filteredPredictions = useMemo(() => {
@@ -56,18 +149,124 @@ export default function PredictiveAnalytics() {
         <div>
           <div className="flex flex-wrap items-center gap-2.5">
             <h1 className="font-display text-2xl font-bold tracking-tight text-ink-primary sm:text-3xl">
-              AI Failure Predictions
+              Predictive Maintenance
             </h1>
             <span className="inline-flex items-center gap-1.5 rounded-full border border-accent-cyan/30 bg-accent-cyan/10 px-3 py-1 text-xs font-semibold text-accent-cyan">
-              <span className="h-1.5 w-1.5 rounded-full bg-accent-cyan animate-pulse-dot" />
-              AI Prediction Engine — Monitoring
+              Trained AI4I Model
             </span>
           </div>
           <p className="mt-1 text-xs text-ink-secondary sm:text-sm">
-            Analyze motor health, failure probability, and remaining useful life using predictive analytics.
+            Run failure predictions using explicit AI4I model inputs. Existing motor telemetry is never substituted for missing model features.
           </p>
         </div>
       </div>
+
+      <ApiNotice loading={loading} error={error} onRetry={reload} />
+
+      <form onSubmit={handlePredictionSubmit} className="rounded-2xl border border-border bg-surface p-5 sm:p-6 shadow-sm">
+        <div className="border-b border-border pb-4">
+          <h2 className="font-display text-base font-semibold text-ink-primary">Run an ML Failure Prediction</h2>
+          <p className="mt-1 text-xs text-ink-secondary">
+            Select a stored motor for association, then enter all six AI4I model features from the same observation.
+          </p>
+        </div>
+
+        <ApiNotice loading={motorsLoading} error={motorsError} onRetry={reloadMotors} />
+
+        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div>
+            <label htmlFor="prediction-motor" className="mb-1 block text-xs font-medium text-ink-secondary">Stored Motor</label>
+            <select
+              id="prediction-motor"
+              value={selectedMotorId}
+              onChange={(event) => setSelectedMotorId(event.target.value)}
+              disabled={motorsLoading || Boolean(motorsError)}
+              className="w-full rounded-lg border border-border bg-base p-2 text-xs text-ink-primary disabled:opacity-60"
+            >
+              <option value="">Select a registered motor</option>
+              {motors.map((motor) => (
+                <option key={motor.Motor_ID} value={motor.Motor_ID}>
+                  {motor.Motor_ID} — {motor.name}
+                </option>
+              ))}
+            </select>
+            {!motorsLoading && !motorsError && motors.length === 0 && (
+              <p className="mt-1 text-[11px] text-status-warning">Register a motor in Motor Fleet before predicting.</p>
+            )}
+          </div>
+          <div>
+            <label htmlFor="ai4i-type" className="mb-1 block text-xs font-medium text-ink-secondary">Product type</label>
+            <select
+              id="ai4i-type"
+              value={inputReadings.type}
+              onChange={(event) => setInputReadings({ ...inputReadings, type: event.target.value })}
+              className="w-full rounded-lg border border-border bg-base p-2 text-xs text-ink-primary"
+            >
+              <option value="">Select L, M, or H</option>
+              <option value="L">L — Low</option>
+              <option value="M">M — Medium</option>
+              <option value="H">H — High</option>
+            </select>
+          </div>
+          {AI4I_NUMERIC_FIELDS.map(([field, label]) => (
+            <div key={field}>
+              <label htmlFor={`ai4i-${field}`} className="mb-1 block text-xs font-medium text-ink-secondary">{label}</label>
+              <input
+                id={`ai4i-${field}`}
+                type="number"
+                min="0"
+                step="any"
+                value={inputReadings[field]}
+                onChange={(event) => setInputReadings({ ...inputReadings, [field]: event.target.value })}
+                className="w-full rounded-lg border border-border bg-base p-2 text-xs text-ink-primary"
+              />
+            </div>
+          ))}
+        </div>
+
+        <p className="mt-3 text-[11px] text-ink-muted">
+          Required model fields: Type, Air temperature [K], Process temperature [K], Rotational speed [rpm], Torque [Nm], Tool wear [min].
+        </p>
+        {predictionError && <div className="mt-3"><ApiNotice error={predictionError} /></div>}
+
+        <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <span className="text-[11px] text-ink-muted">Model probabilities are returned on a 0–1 scale and shown below as a percentage.</span>
+          <button
+            type="submit"
+            disabled={submitting || motorsLoading || Boolean(motorsError) || motors.length === 0}
+            className="inline-flex items-center justify-center rounded-xl bg-gradient-to-r from-accent-cyan to-accent-blue px-4 py-2.5 text-xs font-semibold text-base-900 shadow-glow disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {submitting ? 'Evaluating...' : 'Predict Failure'}
+          </button>
+        </div>
+      </form>
+
+      {latestPrediction && (
+        <div role="status" className="rounded-2xl border border-accent-cyan/30 bg-accent-cyan/5 p-5 sm:p-6">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wider text-accent-cyan">Latest Model Result</p>
+              <p className="mt-1 font-display text-xl font-bold text-ink-primary">
+                {latestPrediction.predictedStatus}
+              </p>
+              <p className="text-xs text-ink-secondary">
+                Motor {latestPrediction.motorId} · threshold {(latestPrediction.decisionThreshold * 100).toFixed(2)}%
+              </p>
+            </div>
+            <div className="rounded-xl border border-border bg-base/60 px-4 py-3">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-ink-muted">Failure probability</p>
+              <p className="font-mono text-2xl font-bold text-accent-cyan">
+                {(latestPrediction.failureProbability * 100).toFixed(2)}%
+              </p>
+            </div>
+          </div>
+          {latestPrediction.inputWarnings?.length > 0 && (
+            <p className="mt-3 text-xs text-status-warning">
+              Outside training data range: {latestPrediction.inputWarnings.join(', ')}
+            </p>
+          )}
+        </div>
+      )}
 
       {/* SUMMARY CARDS GRID (4 CARDS) */}
       <div className="grid grid-cols-2 gap-3.5 sm:gap-4 lg:grid-cols-4">
@@ -81,11 +280,11 @@ export default function PredictiveAnalytics() {
           </div>
           <div className="mt-3 flex items-baseline gap-2">
             <span className="font-display text-2xl font-bold text-ink-primary sm:text-3xl">
-              {summary.analyzedCount}
+              {loading || error ? '—' : summary.analyzedCount}
             </span>
-            <span className="text-[11px] font-medium text-ink-muted">Active units</span>
+            <span className="text-[11px] font-medium text-ink-muted">With ML results</span>
           </div>
-          <p className="mt-2 text-[11px] text-ink-muted">Active telemetry channels</p>
+          <p className="mt-2 text-[11px] text-ink-muted">Unique motors with a trained-model prediction</p>
         </div>
 
         {/* High Risk Motors */}
@@ -98,28 +297,28 @@ export default function PredictiveAnalytics() {
           </div>
           <div className="mt-3 flex items-baseline gap-2">
             <span className="font-display text-2xl font-bold text-status-critical sm:text-3xl">
-              {summary.highRiskCount}
+              {loading || error ? '—' : summary.elevatedRiskCount}
             </span>
-            <span className="text-[11px] font-medium text-status-critical animate-pulse">Action required</span>
+            <span className="text-[11px] font-medium text-status-critical animate-pulse">ML assessments</span>
           </div>
-          <p className="mt-2 text-[11px] text-ink-muted">Requires immediate inspection</p>
+          <p className="mt-2 text-[11px] text-ink-muted">Unique motors at high or critical model risk</p>
         </div>
 
-        {/* Average Health Score */}
+        {/* Assessment Source */}
         <div className="rounded-2xl border border-border bg-surface p-4 sm:p-5 transition-all hover:border-border-light">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-ink-secondary">Avg Health Score</span>
+            <span className="text-xs font-medium text-ink-secondary">Assessment Type</span>
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-status-healthy/10 text-status-healthy">
               <FiActivity size={18} />
             </div>
           </div>
           <div className="mt-3 flex items-baseline gap-2">
-            <span className="font-display text-2xl font-bold text-status-healthy sm:text-3xl">
-              {summary.avgHealthScore}%
+            <span className="font-display text-xl font-bold text-status-healthy sm:text-2xl">
+              Calibrated RF
             </span>
-            <span className="text-[11px] font-medium text-status-healthy">Fleet baseline</span>
+            <span className="text-[11px] font-medium text-status-healthy">UCI AI4I</span>
           </div>
-          <p className="mt-2 text-[11px] text-ink-muted">Fleet-wide average health index</p>
+          <p className="mt-2 text-[11px] text-ink-muted">Historical rule-based records are labeled separately</p>
         </div>
 
         {/* Predictions Generated */}
@@ -132,11 +331,11 @@ export default function PredictiveAnalytics() {
           </div>
           <div className="mt-3 flex items-baseline gap-2">
             <span className="font-display text-2xl font-bold text-ink-primary sm:text-3xl">
-              {summary.predictionsGenerated}
+              {loading || error ? '—' : summary.predictionsGenerated}
             </span>
-            <span className="text-[11px] font-medium text-accent-cyan">Auto-evaluated</span>
+            <span className="text-[11px] font-medium text-accent-cyan">Stored records</span>
           </div>
-          <p className="mt-2 text-[11px] text-ink-muted">Continuous RUL model evaluation</p>
+          <p className="mt-2 text-[11px] text-ink-muted">Evaluations are requested explicitly</p>
         </div>
       </div>
 
@@ -148,7 +347,7 @@ export default function PredictiveAnalytics() {
               <FiBarChart2 className="text-accent-cyan" size={18} />
               Fleet Risk Distribution
             </h2>
-            <p className="text-xs text-ink-secondary">Breakdown of motor risk levels across 128 monitored units</p>
+            <p className="text-xs text-ink-secondary">Risk levels from stored model and rule-based records</p>
           </div>
           <div className="flex items-center gap-4 text-xs">
             {summary.riskDistribution.map((item) => (
@@ -196,7 +395,7 @@ export default function PredictiveAnalytics() {
               <FiShield className="text-accent-cyan" size={18} />
               Motor Risk Assessment
             </h2>
-            <p className="text-xs text-ink-secondary">Evaluated health scores, failure probability, and remaining useful life</p>
+            <p className="text-xs text-ink-secondary">Model outputs and any historical rule-based records stored by the backend</p>
           </div>
 
           {/* Search & Risk Filter */}
@@ -246,19 +445,23 @@ export default function PredictiveAnalytics() {
               <tr>
                 <th className="py-3.5 pl-4 pr-3 sm:pl-6">Motor ID</th>
                 <th className="px-3 py-3.5">Motor Name</th>
-                <th className="px-3 py-3.5">Health Score</th>
-                <th className="px-3 py-3.5">Failure Prob.</th>
-                <th className="px-3 py-3.5">RUL</th>
+                <th className="px-3 py-3.5">Assessment Source</th>
+                <th className="px-3 py-3.5">Predicted Status</th>
+                <th className="px-3 py-3.5">Failure Probability</th>
                 <th className="px-3 py-3.5">Risk Level</th>
-                <th className="px-3 py-3.5">Primary Risk Factor</th>
+                <th className="px-3 py-3.5">Evaluated</th>
                 <th className="py-3.5 pl-3 pr-4 text-right sm:pr-6">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border/60 font-medium text-ink-primary">
-              {filteredPredictions.length === 0 ? (
+              {loading ? (
+                <tr><td colSpan={8} className="py-12 text-center text-ink-muted">Loading predictions...</td></tr>
+              ) : error ? (
+                <tr><td colSpan={8} className="py-12 text-center text-status-critical">Prediction records are unavailable.</td></tr>
+              ) : filteredPredictions.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="py-12 text-center text-ink-muted">
-                    No predictions found matching search or filter criteria.
+                    {allPredictions.length ? 'No predictions match the selected search or filter.' : 'No predictions are stored yet.'}
                   </td>
                 </tr>
               ) : (
@@ -272,15 +475,8 @@ export default function PredictiveAnalytics() {
                       ? 'bg-orange-500/10 text-orange-400 border-orange-500/20'
                       : 'bg-status-critical/10 text-status-critical border-status-critical/20'
 
-                  const healthColor =
-                    pred.healthScore >= 85
-                      ? 'text-status-healthy'
-                      : pred.healthScore >= 60
-                      ? 'text-status-warning'
-                      : 'text-status-critical'
-
                   return (
-                    <tr key={pred.motorId} className="group transition-colors hover:bg-surface-light/50">
+                    <tr key={pred.id} className="group transition-colors hover:bg-surface-light/50">
                       {/* Motor ID */}
                       <td className="py-4 pl-4 pr-3 font-mono font-bold text-accent-cyan sm:pl-6">
                         {pred.motorId}
@@ -292,47 +488,28 @@ export default function PredictiveAnalytics() {
                         <p className="text-[10px] text-ink-muted">{pred.location}</p>
                       </td>
 
-                      {/* Health Score */}
-                      <td className="px-3 py-4 font-mono font-bold">
-                        <span className={healthColor}>{pred.healthScore}%</span>
+                      <td className="px-3 py-4 text-xs text-ink-secondary">
+                        {pred.source === 'uci-ai4i-2020-rf' ? 'UCI AI4I Random Forest' : 'Rule-based demo'}
                       </td>
 
-                      {/* Failure Probability */}
-                      <td className="px-3 py-4 font-mono">
-                        <span className={pred.failureProbability > 50 ? 'text-status-critical font-bold' : ''}>
-                          {pred.failureProbability}%
+                      <td className="px-3 py-4">
+                        <span className={`font-semibold ${pred.predictedStatus === 'Failure' ? 'text-status-critical' : pred.predictedStatus === 'No Failure' ? 'text-status-healthy' : 'text-ink-muted'}`}>
+                          {pred.predictedStatus || 'Not applicable'}
                         </span>
                       </td>
 
-                      {/* RUL */}
                       <td className="px-3 py-4 font-mono text-ink-primary">
-                        <span className={pred.rulDays <= 14 ? 'text-status-critical font-bold' : ''}>
-                          {pred.rul}
-                        </span>
+                        {Number.isFinite(pred.failureProbability) ? `${(pred.failureProbability * 100).toFixed(2)}%` : '—'}
                       </td>
 
                       {/* Risk Level */}
                       <td className="px-3 py-4">
                         <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold ${riskBadge}`}>
-                          <span
-                            className={`h-1.5 w-1.5 rounded-full ${
-                              pred.riskLevel === 'Low'
-                                ? 'bg-status-healthy'
-                                : pred.riskLevel === 'Medium'
-                                ? 'bg-status-warning'
-                                : pred.riskLevel === 'High'
-                                ? 'bg-orange-500'
-                                : 'bg-status-critical animate-ping'
-                            }`}
-                          />
                           {pred.riskLevel}
                         </span>
                       </td>
 
-                      {/* Primary Risk Factor */}
-                      <td className="px-3 py-4 text-xs text-ink-secondary max-w-xs truncate">
-                        {pred.primaryRiskFactor}
-                      </td>
+                      <td className="px-3 py-4 text-xs text-ink-muted">{pred.evaluatedLabel}</td>
 
                       {/* Action */}
                       <td className="py-4 pl-3 pr-4 text-right sm:pr-6">

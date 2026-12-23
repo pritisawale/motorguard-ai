@@ -1,14 +1,20 @@
+import { useMemo } from 'react'
 import { FiActivity, FiCheckCircle, FiAlertTriangle, FiAlertOctagon } from 'react-icons/fi'
 import StatCard from '../components/StatCard.jsx'
-
-const STATS = [
-  { label: 'Total Motors', value: '128', icon: FiActivity, tone: 'neutral' },
-  { label: 'Healthy Motors', value: '104', icon: FiCheckCircle, tone: 'healthy' },
-  { label: 'Warning', value: '18', icon: FiAlertTriangle, tone: 'warning' },
-  { label: 'Critical', value: '6', icon: FiAlertOctagon, tone: 'critical' },
-]
+import ApiNotice from '../components/common/ApiNotice.jsx'
+import { useApiCollection } from '../hooks/useApiCollection.js'
+import { mapMotor } from '../utils/apiMappers.js'
 
 export default function Dashboard() {
+  const { items: motorRecords, loading, error, reload } = useApiCollection('motors')
+  const motors = useMemo(() => motorRecords.map(mapMotor), [motorRecords])
+  const stats = [
+    { label: 'Total Motors', value: loading || error ? '—' : motors.length, icon: FiActivity, tone: 'neutral' },
+    { label: 'Healthy Motors', value: loading || error ? '—' : motors.filter((motor) => motor.status === 'Healthy').length, icon: FiCheckCircle, tone: 'healthy' },
+    { label: 'Warning', value: loading || error ? '—' : motors.filter((motor) => motor.status === 'Warning').length, icon: FiAlertTriangle, tone: 'warning' },
+    { label: 'Critical', value: loading || error ? '—' : motors.filter((motor) => motor.status === 'Critical').length, icon: FiAlertOctagon, tone: 'critical' },
+  ]
+
   return (
     <div className="animate-fade-up">
       <div>
@@ -16,12 +22,16 @@ export default function Dashboard() {
           Predictive Maintenance Dashboard
         </h1>
         <p className="mt-1.5 max-w-2xl text-sm text-ink-secondary">
-          Monitor industrial motor health and predict potential failures using AI.
+          Fleet statistics come from stored motor records. ML predictions use explicit AI4I model inputs from the Predictive Maintenance page.
         </p>
       </div>
 
+      <div className="mt-5">
+        <ApiNotice loading={loading} error={error} onRetry={reload} />
+      </div>
+
       <div className="mt-7 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {STATS.map((stat) => (
+        {stats.map((stat) => (
           <StatCard key={stat.label} {...stat} />
         ))}
       </div>

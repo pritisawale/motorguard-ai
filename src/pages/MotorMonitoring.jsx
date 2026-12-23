@@ -14,13 +14,46 @@ import {
   FiRotateCw,
   FiChevronDown,
   FiX,
+  FiEdit2,
+  FiTrash2,
 } from 'react-icons/fi'
-import { getMotors, getMotorSummary } from '../data/motors.js'
+import { api } from '../services/api.js'
+import { useApiCollection } from '../hooks/useApiCollection.js'
+import ApiNotice from '../components/common/ApiNotice.jsx'
+import { mapMotor } from '../utils/apiMappers.js'
+
+const INITIAL_MOTOR_FORM = {
+  Motor_ID: '',
+  name: '',
+  location: '',
+  plant: '',
+  Temperature: '',
+  Vibration: '',
+  RPM: '',
+  Voltage: '',
+  Current: '',
+  Health: '',
+}
+
+const SENSOR_FIELDS = [
+  ['Temperature', 'Temperature (°C)'],
+  ['Vibration', 'Vibration (mm/s)'],
+  ['RPM', 'RPM'],
+  ['Voltage', 'Voltage (V)'],
+  ['Current', 'Current (A)'],
+  ['Health', 'Health score (0-100)'],
+]
 
 export default function MotorMonitoring() {
   const navigate = useNavigate()
-  const summary = getMotorSummary()
-  const allMotors = useMemo(() => getMotors(), [])
+  const { items: motorRecords, loading, error, reload } = useApiCollection('motors')
+  const allMotors = useMemo(() => motorRecords.map(mapMotor), [motorRecords])
+  const summary = useMemo(() => ({
+    total: allMotors.length,
+    healthy: allMotors.filter((motor) => motor.status === 'Healthy').length,
+    warning: allMotors.filter((motor) => motor.status === 'Warning').length,
+    critical: allMotors.filter((motor) => motor.status === 'Critical').length,
+  }), [allMotors])
 
   // Filter & Search states
   const [searchQuery, setSearchQuery] = useState('')
@@ -28,6 +61,82 @@ export default function MotorMonitoring() {
   const [selectedLocation, setSelectedLocation] = useState('All')
   const [sortBy, setSortBy] = useState('healthAsc') // 'healthAsc', 'healthDesc', 'tempDesc', 'vibeDesc'
   const [addModalOpen, setAddModalOpen] = useState(false)
+  const [editingMotor, setEditingMotor] = useState(null)
+  const [formState, setFormState] = useState(INITIAL_MOTOR_FORM)
+  const [saving, setSaving] = useState(false)
+  const [actionError, setActionError] = useState(null)
+
+  const openEditMotor = (motor) => {
+    setEditingMotor(motor)
+    setFormState({
+      Motor_ID: motor.Motor_ID,
+      name: motor.name,
+      location: motor.location === 'Location not recorded' ? '' : motor.location,
+      plant: motor.plant === 'Plant not recorded' ? '' : motor.plant,
+      Temperature: String(motor.Temperature),
+      Vibration: String(motor.Vibration),
+      RPM: String(motor.RPM),
+      Voltage: String(motor.Voltage),
+      Current: String(motor.Current),
+      Health: String(motor.Health),
+    })
+    setActionError(null)
+    setAddModalOpen(true)
+  }
+
+  const handleSaveMotor = async () => {
+    const requiredFields = ['Motor_ID', 'name', ...SENSOR_FIELDS.map(([field]) => field)]
+    if (requiredFields.some((field) => String(formState[field]).trim() === '')) {
+      setActionError({ message: 'Enter the motor ID, name, and all six required sensor values.' })
+      return
+    }
+
+    const numericFields = Object.fromEntries(
+      SENSOR_FIELDS.map(([field]) => [field, Number(formState[field])]),
+    )
+    if (Object.values(numericFields).some((value) => !Number.isFinite(value) || value < 0)
+      || numericFields.Health > 100) {
+      setActionError({ message: 'Sensor values must be finite, non-negative numbers and health must not exceed 100.' })
+      return
+    }
+
+    setSaving(true)
+    setActionError(null)
+    try {
+      const payload = {
+        ...formState,
+        ...numericFields,
+      }
+      if (editingMotor) {
+        await api.motors.update(editingMotor.Motor_ID, payload)
+      } else {
+        await api.motors.create(payload)
+      }
+      setAddModalOpen(false)
+      setEditingMotor(null)
+      setFormState(INITIAL_MOTOR_FORM)
+      await reload()
+    } catch (requestError) {
+      setActionError(requestError)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleDeleteMotor = async (motor) => {
+    if (!window.confirm(`Delete motor ${motor.Motor_ID}? This cannot be undone.`)) return
+
+    setSaving(true)
+    setActionError(null)
+    try {
+      await api.motors.remove(motor.Motor_ID)
+      await reload()
+    } catch (requestError) {
+      setActionError(requestError)
+    } finally {
+      setSaving(false)
+    }
+  }
 
   // Extract unique locations for filter
   const locations = useMemo(() => {
@@ -71,13 +180,16 @@ export default function MotorMonitoring() {
           <div className="flex items-center gap-2.5">
             <h1 className="font-display text-2xl font-bold tracking-tight text-ink-primary sm:text-3xl">Motor Fleet</h1>
             <span className="rounded-full bg-accent-cyan/10 px-2.5 py-0.5 text-xs font-semibold text-accent-cyan border border-accent-cyan/20">
-              Live Monitoring
+              Stored API telemetry
             </span>
           </div>
           <p className="mt-1 text-xs text-ink-secondary sm:text-sm">
             Monitor the health and operating condition of all industrial motors.
           </p>
         </div>
+
+        <ApiNotice loading={loading} error={error} onRetry={reload} />
+        <ApiNotice error={actionError} />
 
         {/* Primary Action Button */}
         <button
@@ -100,7 +212,7 @@ export default function MotorMonitoring() {
             </div>
           </div>
           <div className="mt-3 flex items-baseline gap-2">
-            <span className="font-display text-2xl font-bold text-ink-primary sm:text-3xl">{summary.total}</span>
+            <span className="font-display text-2xl font-bold text-ink-primary sm:text-3xl">{loading || error ? '—' : summary.total}</span>
             <span className="text-[11px] font-medium text-ink-muted">Monitored units</span>
           </div>
           <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-surface-lighter">
@@ -117,13 +229,13 @@ export default function MotorMonitoring() {
             </div>
           </div>
           <div className="mt-3 flex items-baseline gap-2">
-            <span className="font-display text-2xl font-bold text-status-healthy sm:text-3xl">{summary.healthy}</span>
+            <span className="font-display text-2xl font-bold text-status-healthy sm:text-3xl">{loading || error ? '—' : summary.healthy}</span>
             <span className="text-[11px] font-medium text-status-healthy">
-              {Math.round((summary.healthy / summary.total) * 100)}% Optimal
+              {loading || error || !summary.total ? '—' : `${Math.round((summary.healthy / summary.total) * 100)}% of records`}
             </span>
           </div>
           <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-surface-lighter">
-            <div className="h-full w-[81.25%] bg-status-healthy" />
+            <div className="h-full bg-status-healthy" style={{ width: `${summary.total ? (summary.healthy / summary.total) * 100 : 0}%` }} />
           </div>
         </div>
 
@@ -136,11 +248,11 @@ export default function MotorMonitoring() {
             </div>
           </div>
           <div className="mt-3 flex items-baseline gap-2">
-            <span className="font-display text-2xl font-bold text-status-warning sm:text-3xl">{summary.warning}</span>
+            <span className="font-display text-2xl font-bold text-status-warning sm:text-3xl">{loading || error ? '—' : summary.warning}</span>
             <span className="text-[11px] font-medium text-status-warning">Inspection due</span>
           </div>
           <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-surface-lighter">
-            <div className="h-full w-[14%] bg-status-warning" />
+            <div className="h-full bg-status-warning" style={{ width: `${summary.total ? (summary.warning / summary.total) * 100 : 0}%` }} />
           </div>
         </div>
 
@@ -153,11 +265,11 @@ export default function MotorMonitoring() {
             </div>
           </div>
           <div className="mt-3 flex items-baseline gap-2">
-            <span className="font-display text-2xl font-bold text-status-critical sm:text-3xl">{summary.critical}</span>
+            <span className="font-display text-2xl font-bold text-status-critical sm:text-3xl">{loading || error ? '—' : summary.critical}</span>
             <span className="text-[11px] font-medium text-status-critical animate-pulse">Action required</span>
           </div>
           <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-surface-lighter">
-            <div className="h-full w-[4.7%] bg-status-critical" />
+            <div className="h-full bg-status-critical" style={{ width: `${summary.total ? (summary.critical / summary.total) * 100 : 0}%` }} />
           </div>
         </div>
       </div>
@@ -310,10 +422,14 @@ export default function MotorMonitoring() {
               </tr>
             </thead>
             <tbody className="divide-y divide-border/60 font-medium text-ink-primary">
-              {filteredMotors.length === 0 ? (
+              {loading ? (
+                <tr><td colSpan={10} className="py-12 text-center text-ink-muted">Loading motors...</td></tr>
+              ) : error ? (
+                <tr><td colSpan={10} className="py-12 text-center text-status-critical">Motor records are unavailable.</td></tr>
+              ) : filteredMotors.length === 0 ? (
                 <tr>
                   <td colSpan={10} className="py-12 text-center text-ink-muted">
-                    No motors found matching your search or filter criteria.
+                    {allMotors.length ? 'No motors match the selected search or filters.' : 'No motors are registered yet.'}
                   </td>
                 </tr>
               ) : (
@@ -417,13 +533,30 @@ export default function MotorMonitoring() {
 
                       {/* Action */}
                       <td className="py-4 pl-3 pr-4 text-right sm:pr-6">
-                        <button
-                          onClick={() => navigate(`/motors/${motor.id}`)}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-base px-3 py-1.5 text-xs font-medium text-ink-primary transition-all hover:border-accent-cyan/50 hover:bg-accent-cyan/10 hover:text-accent-cyan"
-                        >
-                          <span>View Details</span>
-                          <FiArrowUpRight size={14} />
-                        </button>
+                        <div className="flex flex-wrap justify-end gap-1.5">
+                          <button
+                            onClick={() => navigate(`/motors/${motor.id}`)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-border bg-base px-2.5 py-1.5 text-xs font-medium text-ink-primary transition-all hover:border-accent-cyan/50 hover:bg-accent-cyan/10 hover:text-accent-cyan"
+                          >
+                            <span>Details</span>
+                            <FiArrowUpRight size={14} />
+                          </button>
+                          <button
+                            onClick={() => openEditMotor(motor)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-border bg-base px-2.5 py-1.5 text-xs font-medium text-ink-primary hover:border-accent-cyan/50 hover:text-accent-cyan"
+                            aria-label={`Edit ${motor.id}`}
+                          >
+                            <FiEdit2 size={13} /> Edit
+                          </button>
+                          <button
+                            onClick={() => handleDeleteMotor(motor)}
+                            disabled={saving}
+                            className="inline-flex items-center gap-1 rounded-lg border border-status-critical/30 bg-base px-2.5 py-1.5 text-xs font-medium text-status-critical hover:bg-status-critical/10 disabled:opacity-50"
+                            aria-label={`Delete ${motor.id}`}
+                          >
+                            <FiTrash2 size={13} /> Delete
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   )
@@ -435,57 +568,64 @@ export default function MotorMonitoring() {
 
         {/* Footer info bar */}
         <div className="flex items-center justify-between border-t border-border bg-base/40 px-4 py-3 text-xs text-ink-muted sm:px-6">
-          <span>Showing {filteredMotors.length} of {allMotors.length} motors</span>
-          <span className="hidden sm:inline">Telemetry frequency: 1000ms • Auto-synced</span>
+          <span>{loading || error ? 'Motor record count unavailable' : `Showing ${filteredMotors.length} of ${allMotors.length} motors`}</span>
+          <span className="hidden sm:inline">Latest stored telemetry; no live stream is connected</span>
         </div>
       </div>
 
-      {/* UI-ONLY ADD MOTOR MODAL */}
+      {/* CREATE OR EDIT MOTOR MODAL */}
       {addModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl border border-border bg-surface p-6 shadow-glow animate-fade-up">
+          <div className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-border bg-surface p-6 shadow-glow animate-fade-up">
             <div className="flex items-center justify-between border-b border-border pb-4">
-              <h3 className="font-display text-base font-semibold text-ink-primary">Add Industrial Motor</h3>
-              <button onClick={() => setAddModalOpen(false)} className="text-ink-muted hover:text-ink-primary">
+              <h3 className="font-display text-base font-semibold text-ink-primary">{editingMotor ? 'Edit Industrial Motor' : 'Add Industrial Motor'}</h3>
+              <button onClick={() => { setAddModalOpen(false); setEditingMotor(null); setActionError(null) }} className="text-ink-muted hover:text-ink-primary">
                 <FiX size={18} />
               </button>
             </div>
             <div className="py-5 space-y-3">
               <p className="text-xs text-ink-secondary leading-relaxed">
-                Enter motor specs to connect standard IIoT vibration and temperature sensor gateways.
+                Enter the stored motor identity and latest sensor readings.
               </p>
               <div>
+                <label className="block text-xs font-medium text-ink-secondary mb-1">Motor ID</label>
+                <input value={formState.Motor_ID} disabled={Boolean(editingMotor)} onChange={(event) => setFormState({ ...formState, Motor_ID: event.target.value })} placeholder="e.g. MTR-013" className="w-full rounded-lg border border-border bg-base p-2 text-xs text-ink-primary disabled:opacity-60" />
+              </div>
+              <div>
                 <label className="block text-xs font-medium text-ink-secondary mb-1">Motor Name</label>
-                <input
-                  type="text"
-                  placeholder="e.g. Compressor Drive B"
-                  className="w-full rounded-lg border border-border bg-base p-2 text-xs text-ink-primary"
-                />
+                <input value={formState.name} onChange={(event) => setFormState({ ...formState, name: event.target.value })} placeholder="e.g. Compressor Drive B" className="w-full rounded-lg border border-border bg-base p-2 text-xs text-ink-primary" />
               </div>
               <div>
                 <label className="block text-xs font-medium text-ink-secondary mb-1">Location / Zone</label>
-                <input
-                  type="text"
-                  placeholder="e.g. Line 4 Stamping"
-                  className="w-full rounded-lg border border-border bg-base p-2 text-xs text-ink-primary"
-                />
+                <input value={formState.location} onChange={(event) => setFormState({ ...formState, location: event.target.value })} placeholder="e.g. Line 4 Stamping" className="w-full rounded-lg border border-border bg-base p-2 text-xs text-ink-primary" />
               </div>
+              <div>
+                <label className="block text-xs font-medium text-ink-secondary mb-1">Plant</label>
+                <input value={formState.plant} onChange={(event) => setFormState({ ...formState, plant: event.target.value })} placeholder="e.g. Plant A" className="w-full rounded-lg border border-border bg-base p-2 text-xs text-ink-primary" />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                {SENSOR_FIELDS.map(([field, label]) => (
+                  <div key={field}>
+                    <label className="block text-xs font-medium text-ink-secondary mb-1">{label}</label>
+                    <input type="number" min="0" max={field === 'Health' ? 100 : undefined} step="any" value={formState[field]} onChange={(event) => setFormState({ ...formState, [field]: event.target.value })} className="w-full rounded-lg border border-border bg-base p-2 text-xs text-ink-primary" />
+                  </div>
+                ))}
+              </div>
+              <ApiNotice error={actionError} />
             </div>
             <div className="flex justify-end gap-2 border-t border-border pt-4">
               <button
-                onClick={() => setAddModalOpen(false)}
+                onClick={() => { setAddModalOpen(false); setEditingMotor(null); setActionError(null) }}
                 className="rounded-lg border border-border px-3.5 py-2 text-xs font-medium text-ink-secondary hover:bg-surface-light"
               >
                 Cancel
               </button>
               <button
-                onClick={() => {
-                  alert('Motor provisioning feature enabled in Fleet Admin mode.')
-                  setAddModalOpen(false)
-                }}
+                onClick={handleSaveMotor}
+                disabled={saving}
                 className="rounded-lg bg-accent-cyan px-4 py-2 text-xs font-semibold text-base-900 shadow-glow"
               >
-                Provision Motor
+                {saving ? 'Saving...' : editingMotor ? 'Update Motor' : 'Save Motor'}
               </button>
             </div>
           </div>

@@ -1,6 +1,11 @@
 import express from 'express'
 import cors from 'cors'
-import { testConnection } from './config/db.js'
+import { checkDBHealth } from './config/db.js'
+import motorsRouter from './routes/motors.js'
+import predictionsRouter from './routes/predictions.js'
+import alertsRouter from './routes/alerts.js'
+import maintenanceRouter from './routes/maintenance.js'
+import { errorHandler, notFoundHandler } from './utils/api.js'
 
 const app = express()
 
@@ -12,27 +17,40 @@ app.use(express.urlencoded({ extended: true }))
 // Health check endpoint
 app.get('/api/health', (req, res) => {
   res.status(200).json({
-    status: 'ok',
-    message: 'MotorGuard AI backend is running'
+    success: true,
+    message: 'MotorGuard AI Backend is running'
   })
 })
 
 // Database health check endpoint
-app.get('/api/health/db', async (req, res) => {
-  const isConnected = await testConnection()
-  if (isConnected) {
+app.get('/api/health/db', (req, res) => {
+  const dbHealth = checkDBHealth()
+  if (dbHealth.isConnected) {
     res.status(200).json({
-      status: 'ok',
-      database: 'connected',
-      message: 'PostgreSQL database connection successful'
+      success: true,
+      database: dbHealth.database,
+      status: dbHealth.status,
+      dbName: dbHealth.dbName,
+      message: 'MongoDB database connection successful'
     })
   } else {
     res.status(503).json({
-      status: 'error',
-      database: 'disconnected',
-      message: 'PostgreSQL database connection failed'
+      success: false,
+      database: dbHealth.database,
+      status: dbHealth.status,
+      message: 'MongoDB database connection pending or failed. Please check MONGODB_URI in backend/.env'
     })
   }
 })
 
+app.use('/api/motors', motorsRouter)
+app.use('/api/predictions', predictionsRouter)
+app.use('/api/alerts', alertsRouter)
+app.use('/api/maintenance', maintenanceRouter)
+
+app.use(notFoundHandler)
+app.use(errorHandler)
+
 export default app
+
+

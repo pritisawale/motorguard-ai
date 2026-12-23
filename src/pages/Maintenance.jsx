@@ -17,12 +17,21 @@ import {
   FiShield,
   FiSliders,
 } from 'react-icons/fi'
-import { getMaintenanceWorkOrders, getMaintenanceSummary } from '../data/maintenance.js'
+import { api } from '../services/api.js'
+import { useApiCollection } from '../hooks/useApiCollection.js'
+import ApiNotice from '../components/common/ApiNotice.jsx'
+import { mapMaintenanceRecord } from '../utils/apiMappers.js'
 
 export default function Maintenance() {
   const location = useLocation()
-  const summary = getMaintenanceSummary()
-  const allOrders = useMemo(() => getMaintenanceWorkOrders(), [])
+  const { items: records, loading, error, reload } = useApiCollection('maintenance')
+  const allOrders = useMemo(() => records.map(mapMaintenanceRecord), [records])
+  const summary = useMemo(() => ({
+    scheduled: allOrders.filter((order) => order.status === 'Scheduled').length,
+    inProgress: allOrders.filter((order) => order.status === 'In Progress').length,
+    completed: allOrders.filter((order) => order.status === 'Completed').length,
+    overdue: allOrders.filter((order) => order.status === 'Overdue').length,
+  }), [allOrders])
 
   // Filter & Search state
   const [searchQuery, setSearchQuery] = useState('')
@@ -30,6 +39,8 @@ export default function Maintenance() {
   const [selectedPriority, setSelectedPriority] = useState('All')
   const [selectedType, setSelectedType] = useState('All')
   const [createModalOpen, setCreateModalOpen] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [actionError, setActionError] = useState(null)
 
   // Work Order Form State
   const [formState, setFormState] = useState({
@@ -41,6 +52,29 @@ export default function Maintenance() {
     technician: 'Alex Mercer',
     notes: '',
   })
+
+  const handleCreateWorkOrder = async () => {
+    setSaving(true)
+    setActionError(null)
+    try {
+      await api.maintenance.create(formState)
+      setCreateModalOpen(false)
+      setFormState({
+        motorId: '',
+        motorName: '',
+        type: 'Predictive',
+        priority: 'High',
+        scheduledDate: new Date().toISOString().split('T')[0],
+        technician: 'Alex Mercer',
+        notes: '',
+      })
+      await reload()
+    } catch (requestError) {
+      setActionError(requestError)
+    } finally {
+      setSaving(false)
+    }
+  }
 
   // Auto open & pre-fill modal if navigated with state from Alerts page
   useEffect(() => {
@@ -104,6 +138,9 @@ export default function Maintenance() {
         </button>
       </div>
 
+      <ApiNotice loading={loading} error={error} onRetry={reload} />
+      <ApiNotice error={actionError} />
+
       {/* SUMMARY CARDS GRID (4 CARDS) */}
       <div className="grid grid-cols-2 gap-3.5 sm:gap-4 lg:grid-cols-4">
         {/* Scheduled Maintenance */}
@@ -152,7 +189,7 @@ export default function Maintenance() {
             <span className="font-display text-2xl font-bold text-status-healthy sm:text-3xl">
               {summary.completed}
             </span>
-            <span className="text-[11px] font-medium text-status-healthy">This month</span>
+            <span className="text-[11px] font-medium text-status-healthy">Stored records</span>
           </div>
           <p className="mt-2 text-[11px] text-ink-muted">Resolved work orders</p>
         </div>
@@ -308,7 +345,7 @@ export default function Maintenance() {
             <FiTool className="text-accent-cyan" size={18} />
             Work Order Schedule
           </h2>
-          <p className="text-xs text-ink-secondary">Real-time maintenance activities and technician allocations</p>
+          <p className="text-xs text-ink-secondary">Stored work orders and technician allocations</p>
         </div>
 
         <div className="overflow-x-auto scrollbar-thin">
@@ -327,10 +364,14 @@ export default function Maintenance() {
               </tr>
             </thead>
             <tbody className="divide-y divide-border/60 font-medium text-ink-primary">
-              {filteredOrders.length === 0 ? (
+              {loading ? (
+                <tr><td colSpan={9} className="py-12 text-center text-ink-muted">Loading maintenance records...</td></tr>
+              ) : error ? (
+                <tr><td colSpan={9} className="py-12 text-center text-status-critical">Maintenance records are unavailable.</td></tr>
+              ) : filteredOrders.length === 0 ? (
                 <tr>
                   <td colSpan={9} className="py-12 text-center text-ink-muted">
-                    No work orders found matching search or filter criteria.
+                    {allOrders.length ? 'No work orders match the selected search or filters.' : 'No maintenance records have been created yet.'}
                   </td>
                 </tr>
               ) : (
@@ -445,8 +486,8 @@ export default function Maintenance() {
 
         {/* Footer info bar */}
         <div className="flex items-center justify-between border-t border-border bg-base/40 px-4 py-3 text-xs text-ink-muted sm:px-6">
-          <span>Showing {filteredOrders.length} of {allOrders.length} work orders</span>
-          <span className="hidden sm:inline">Dispatched via IIoT WorkOrder Engine</span>
+          <span>{loading || error ? 'Maintenance record count unavailable' : `Showing ${filteredOrders.length} of ${allOrders.length} work orders`}</span>
+          <span className="hidden sm:inline">Persisted maintenance records from the backend</span>
         </div>
       </div>
 
@@ -553,19 +594,17 @@ export default function Maintenance() {
 
             <div className="flex justify-end gap-2 border-t border-border pt-4">
               <button
-                onClick={() => setCreateModalOpen(false)}
+                onClick={() => { setCreateModalOpen(false); setActionError(null) }}
                 className="rounded-lg border border-border px-4 py-2 text-xs font-medium text-ink-secondary hover:bg-surface-light"
               >
                 Cancel
               </button>
               <button
-                onClick={() => {
-                  alert('Work order created successfully and dispatched to assigned technician.')
-                  setCreateModalOpen(false)
-                }}
+                onClick={handleCreateWorkOrder}
+                disabled={saving}
                 className="rounded-lg bg-accent-cyan px-4 py-2 text-xs font-semibold text-base-900 shadow-glow"
               >
-                Create & Dispatch
+                {saving ? 'Saving...' : 'Create Work Order'}
               </button>
             </div>
           </div>

@@ -16,24 +16,18 @@ import {
   FiCpu,
   FiArrowUpRight,
 } from 'react-icons/fi'
-import { getAlerts } from '../data/alerts.js'
-
-const ALERTS_STORAGE_KEY = 'mg_alerts_data'
+import { api } from '../services/api.js'
+import { useApiCollection } from '../hooks/useApiCollection.js'
+import ApiNotice from '../components/common/ApiNotice.jsx'
+import { mapAlert } from '../utils/apiMappers.js'
 
 export default function Alerts() {
   const navigate = useNavigate()
   const location = useLocation()
-
-  // Initialize alerts state from localStorage if present, else fallback to getAlerts()
-  const [alerts, setAlerts] = useState(() => {
-    try {
-      const saved = localStorage.getItem(ALERTS_STORAGE_KEY)
-      if (saved) return JSON.parse(saved)
-    } catch (e) {
-      console.error('Error reading alerts from localStorage:', e)
-    }
-    return getAlerts()
-  })
+  const { items: alertRecords, loading, error, reload } = useApiCollection('alerts')
+  const alerts = useMemo(() => alertRecords.map(mapAlert), [alertRecords])
+  const [savingAlertId, setSavingAlertId] = useState(null)
+  const [actionError, setActionError] = useState(null)
 
   // Selected Alert for View Modal
   const [selectedAlert, setSelectedAlert] = useState(null)
@@ -54,43 +48,25 @@ export default function Alerts() {
     }
   }, [location.state, alerts])
 
-  // Save alerts state changes to localStorage
-  const saveAlertsState = (updatedAlerts) => {
-    setAlerts(updatedAlerts)
+  const updateAlertStatus = async (alert, status) => {
+    setSavingAlertId(alert.id)
+    setActionError(null)
     try {
-      localStorage.setItem(ALERTS_STORAGE_KEY, JSON.stringify(updatedAlerts))
-    } catch (e) {
-      console.error('Error saving alerts to localStorage:', e)
+      const response = await api.alerts.update(alert.id, { status })
+      if (selectedAlert?.id === alert.id) setSelectedAlert(mapAlert(response.data))
+      await reload()
+    } catch (requestError) {
+      setActionError(requestError)
+    } finally {
+      setSavingAlertId(null)
     }
   }
 
   // Action 1: Acknowledge Alert (Active -> Acknowledged)
-  const handleAcknowledge = (alertId) => {
-    const updated = alerts.map((item) => {
-      if (item.alertId === alertId && item.status === 'Active') {
-        return { ...item, status: 'Acknowledged' }
-      }
-      return item
-    })
-    saveAlertsState(updated)
-    if (selectedAlert && selectedAlert.alertId === alertId) {
-      setSelectedAlert((prev) => (prev ? { ...prev, status: 'Acknowledged' } : null))
-    }
-  }
+  const handleAcknowledge = (alert) => updateAlertStatus(alert, 'Acknowledged')
 
   // Action 2: Resolve Alert (Active / Acknowledged -> Resolved)
-  const handleResolve = (alertId) => {
-    const updated = alerts.map((item) => {
-      if (item.alertId === alertId && item.status !== 'Resolved') {
-        return { ...item, status: 'Resolved' }
-      }
-      return item
-    })
-    saveAlertsState(updated)
-    if (selectedAlert && selectedAlert.alertId === alertId) {
-      setSelectedAlert((prev) => (prev ? { ...prev, status: 'Resolved' } : null))
-    }
-  }
+  const handleResolve = (alert) => updateAlertStatus(alert, 'Resolved')
 
   // Action 3: Create Maintenance Work Order
   const handleCreateMaintenance = (alert) => {
@@ -108,7 +84,7 @@ export default function Alerts() {
 
   // Dynamically compute summary counts based on active alerts state
   const summary = useMemo(() => {
-    const total = alerts.length
+    const total = alertRecords.length
     const critical = alerts.filter(
       (a) => a.severity === 'Critical' && a.status !== 'Resolved'
     ).length
@@ -118,7 +94,7 @@ export default function Alerts() {
     const resolved = alerts.filter((a) => a.status === 'Resolved').length
 
     return { total, critical, warning, resolved }
-  }, [alerts])
+  }, [alerts, alertRecords.length])
 
   // Extract unique alert types dynamically
   const alertTypes = useMemo(() => {
@@ -163,13 +139,16 @@ export default function Alerts() {
             Alert Center
           </h1>
           <span className="rounded-full bg-accent-cyan/10 px-2.5 py-0.5 text-xs font-semibold text-accent-cyan border border-accent-cyan/20">
-            Real-Time Feed
+            Backend Records
           </span>
         </div>
         <p className="mt-1 text-xs text-ink-secondary sm:text-sm">
           Monitor critical motor events and abnormal conditions.
         </p>
       </div>
+
+      <ApiNotice loading={loading} error={error} onRetry={reload} />
+      <ApiNotice error={actionError} />
 
       {/* SUMMARY CARDS GRID */}
       <div className="grid grid-cols-2 gap-3.5 sm:gap-4 lg:grid-cols-4">
@@ -378,9 +357,9 @@ export default function Alerts() {
         <div className="border-b border-border bg-base/40 px-5 py-4">
           <h2 className="font-display text-base font-semibold text-ink-primary flex items-center gap-2">
             <FiBell className="text-accent-cyan" size={18} />
-            Live Alert Feed
+            Stored Alert Records
           </h2>
-          <p className="text-xs text-ink-secondary">Real-time threshold violations and sensor anomaly detections</p>
+          <p className="text-xs text-ink-secondary">Persisted threshold events and sensor alerts</p>
         </div>
 
         <div className="overflow-x-auto scrollbar-thin">
@@ -399,10 +378,14 @@ export default function Alerts() {
               </tr>
             </thead>
             <tbody className="divide-y divide-border/60 font-medium text-ink-primary">
-              {filteredAlerts.length === 0 ? (
+              {loading ? (
+                <tr><td colSpan={9} className="py-12 text-center text-ink-muted">Loading alerts...</td></tr>
+              ) : error ? (
+                <tr><td colSpan={9} className="py-12 text-center text-status-critical">Alert records are unavailable.</td></tr>
+              ) : filteredAlerts.length === 0 ? (
                 <tr>
                   <td colSpan={9} className="py-12 text-center text-ink-muted">
-                    No alerts found matching search or filter criteria.
+                    {alerts.length ? 'No alerts match the selected search or filters.' : 'No alerts have been recorded yet.'}
                   </td>
                 </tr>
               ) : (
@@ -539,7 +522,8 @@ export default function Alerts() {
                           {/* Acknowledge Button (Active -> Acknowledged) */}
                           {alert.status === 'Active' && (
                             <button
-                              onClick={() => handleAcknowledge(alert.alertId)}
+                              onClick={() => handleAcknowledge(alert)}
+                              disabled={savingAlertId === alert.id}
                               className="inline-flex items-center gap-1 rounded-lg border border-status-warning/30 bg-status-warning/10 px-2.5 py-1 text-xs font-semibold text-status-warning transition-all hover:bg-status-warning hover:text-base-900"
                               title="Acknowledge Alert"
                             >
@@ -551,7 +535,8 @@ export default function Alerts() {
                           {/* Resolve Button (Active/Acknowledged -> Resolved) */}
                           {alert.status !== 'Resolved' && (
                             <button
-                              onClick={() => handleResolve(alert.alertId)}
+                              onClick={() => handleResolve(alert)}
+                              disabled={savingAlertId === alert.id}
                               className="inline-flex items-center gap-1 rounded-lg border border-status-healthy/30 bg-status-healthy/10 px-2.5 py-1 text-xs font-semibold text-status-healthy transition-all hover:bg-status-healthy hover:text-base-900"
                               title="Mark as Resolved"
                             >
@@ -571,8 +556,8 @@ export default function Alerts() {
 
         {/* Footer info bar */}
         <div className="flex items-center justify-between border-t border-border bg-base/40 px-4 py-3 text-xs text-ink-muted sm:px-6">
-          <span>Showing {filteredAlerts.length} of {alerts.length} alerts</span>
-          <span className="hidden sm:inline">Stream frequency: 500ms • Auto-evaluating thresholds</span>
+          <span>{loading || error ? 'Alert record count unavailable' : `Showing ${filteredAlerts.length} of ${alerts.length} alerts`}</span>
+          <span className="hidden sm:inline">Persisted alert records from the backend</span>
         </div>
       </div>
 
@@ -696,7 +681,8 @@ export default function Alerts() {
 
                 {selectedAlert.status === 'Active' && (
                   <button
-                    onClick={() => handleAcknowledge(selectedAlert.alertId)}
+                    onClick={() => handleAcknowledge(selectedAlert)}
+                    disabled={savingAlertId === selectedAlert.id}
                     className="inline-flex items-center gap-1 rounded-xl bg-status-warning/15 border border-status-warning/30 px-3 py-1.5 text-xs font-semibold text-status-warning hover:bg-status-warning hover:text-base-900 transition-all"
                   >
                     <FiCheck size={14} />
@@ -706,7 +692,8 @@ export default function Alerts() {
 
                 {selectedAlert.status !== 'Resolved' && (
                   <button
-                    onClick={() => handleResolve(selectedAlert.alertId)}
+                    onClick={() => handleResolve(selectedAlert)}
+                    disabled={savingAlertId === selectedAlert.id}
                     className="inline-flex items-center gap-1 rounded-xl bg-status-healthy/15 border border-status-healthy/30 px-3 py-1.5 text-xs font-semibold text-status-healthy hover:bg-status-healthy hover:text-base-900 transition-all"
                   >
                     <FiCheckCircle size={14} />

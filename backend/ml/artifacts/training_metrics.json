@@ -1,0 +1,92 @@
+{
+  "dataset": "UCI AI4I 2020 Predictive Maintenance Dataset",
+  "datasetUrl": "https://archive.ics.uci.edu/dataset/601/ai4i+2020+predictive+maintenance+dataset",
+  "rowsInFile": 10000,
+  "usableRows": 10000,
+  "droppedRowsMissingTarget": 0,
+  "target": "Machine failure",
+  "features": [
+    "Type",
+    "Air temperature [K]",
+    "Process temperature [K]",
+    "Rotational speed [rpm]",
+    "Torque [Nm]",
+    "Tool wear [min]"
+  ],
+  "excludedIdentifierAndLeakageColumns": [
+    "UDI",
+    "Product ID",
+    "TWF",
+    "HDF",
+    "PWF",
+    "OSF",
+    "RNF"
+  ],
+  "classCounts": {
+    "0": 9661,
+    "1": 339
+  },
+  "numericFeatureRanges": {
+    "Air temperature [K]": {
+      "min": 295.3,
+      "max": 304.5
+    },
+    "Process temperature [K]": {
+      "min": 305.7,
+      "max": 313.8
+    },
+    "Rotational speed [rpm]": {
+      "min": 1168.0,
+      "max": 2886.0
+    },
+    "Torque [Nm]": {
+      "min": 3.8,
+      "max": 76.6
+    },
+    "Tool wear [min]": {
+      "min": 0.0,
+      "max": 253.0
+    }
+  },
+  "typeValues": [
+    "H",
+    "L",
+    "M"
+  ],
+  "modelName": "calibrated-random-forest",
+  "modelVersion": "uci-ai4i-rf-v1",
+  "probabilityCalibration": "sigmoid, 3-fold stratified cross-validation",
+  "thresholdSelection": "maximum F2 on a stratified validation split from training data",
+  "decisionThreshold": 0.1903026035011831,
+  "randomState": 42,
+  "testSize": 0.2,
+  "metrics": {
+    "testRows": 2000,
+    "threshold": 0.1903026035011831,
+    "accuracy": 0.9695,
+    "precision": 0.5333333333333333,
+    "recall": 0.8235294117647058,
+    "f1": 0.6473988439306358,
+    "f2": 0.7427055702917772,
+    "rocAuc": 0.9643085495067593,
+    "averagePrecision": 0.7397748975668911,
+    "confusionMatrixLabels": [
+      0,
+      1
+    ],
+    "confusionMatrix": [
+      [
+        1883,
+        49
+      ],
+      [
+        12,
+        56
+      ]
+    ],
+    "testClassCounts": {
+      "0": 1932,
+      "1": 68
+    }
+  }
+}
